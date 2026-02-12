@@ -1,0 +1,168 @@
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: dspy_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dspy
+      POSTGRES_PASSWORD: dspy_password
+      POSTGRES_DB: dspy_studio
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dspy -d dspy_studio"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - dspy_network
+
+  # Redis for Celery
+  redis:
+    image: redis:7-alpine
+    container_name: dspy_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - dspy_network
+
+  # FastAPI Backend
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: dspy_backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://dspy:dspy_password@postgres:5432/dspy_studio
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      FASTAPI_URL: http://localhost:8000
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    networks:
+      - dspy_network
+
+  # Celery Worker
+  celery_worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.celery
+    container_name: dspy_celery_worker
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://dspy:dspy_password@postgres:5432/dspy_studio
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      FASTAPI_URL: http://backend:8000
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    volumes:
+      - ./backend:/app
+    networks:
+      - dspy_network
+
+  # Celery Beat (Scheduled Tasks)
+  celery_beat:
+    build:
+      context: .
+      dockerfile: Dockerfile.celery
+    container_name: dspy_celery_beat
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://dspy:dspy_password@postgres:5432/dspy_studio
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      FASTAPI_URL: http://backend:8000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    command: ["celery", "-A", "app.main", "beat", "--loglevel=info"]
+    networks:
+      - dspy_network
+
+  # Next.js Frontend
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: dspy_frontend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://dspy:dspy_password@postgres:5432/dspy_studio
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-change-this-in-production}
+      NEXTAUTH_URL: http://localhost:3000
+      FASTAPI_URL: http://backend:8000
+      NEXT_PUBLIC_FASTAPI_URL: http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    volumes:
+      - ./app:/app/app
+      - ./components:/app/components
+      - ./lib:/app/lib
+      - ./store:/app/store
+      - ./types:/app/types
+      - ./prisma:/app/prisma
+    networks:
+      - dspy_network
+
+  # PgAdmin (Database Management UI) - Optional
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: dspy_pgadmin
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@dspy.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_SERVER_MODE: True
+    ports:
+      - "5050:80"
+    depends_on:
+      - postgres
+    networks:
+      - dspy_network
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  dspy_network:
+    driver: bridge

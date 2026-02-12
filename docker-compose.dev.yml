@@ -1,0 +1,113 @@
+# Development Docker Compose (with hot reload)
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: dspy_postgres_dev
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: dspy
+      POSTGRES_PASSWORD: dspy_password
+      POSTGRES_DB: dspy_studio
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_dev_data:/var/lib/postgresql/data
+    networks:
+      - dspy_dev_network
+
+  # Redis for Celery
+  redis:
+    image: redis:7-alpine
+    container_name: dspy_redis_dev
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_dev_data:/data
+    networks:
+      - dspy_dev_network
+
+  # FastAPI Backend (Development)
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: dspy_backend_dev
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://dspy:dspy_password@postgres:5432/dspy_studio
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    ports:
+      - "8000:8000"
+    depends_on:
+      - postgres
+      - redis
+    volumes:
+      - ./backend:/app
+      - ./backend/app:/app/app
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    networks:
+      - dspy_dev_network
+
+  # Celery Worker (Development)
+  celery_worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.celery
+    container_name: dspy_celery_worker_dev
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://dspy:dspy_password@postgres:5432/dspy_studio
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/0
+    depends_on:
+      - postgres
+      - redis
+    volumes:
+      - ./backend:/app
+      - ./backend/app:/app/app
+    networks:
+      - dspy_dev_network
+
+  # Next.js Frontend (Development)
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: dspy_frontend_dev
+    restart: unless-stopped
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgresql://dspy:dspy_password@postgres:5432/dspy_studio
+      NEXTAUTH_SECRET: dev-secret-key
+      NEXTAUTH_URL: http://localhost:3000
+      FASTAPI_URL: http://backend:8000
+      NEXT_PUBLIC_FASTAPI_URL: http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    volumes:
+      - ./app:/app/app
+      - ./components:/app/components
+      - ./lib:/app/lib
+      - ./store:/app/store
+      - ./types:/app/types
+      - ./prisma:/app/prisma
+    command: ["npm", "run", "dev"]
+    networks:
+      - dspy_dev_network
+
+volumes:
+  postgres_dev_data:
+  redis_dev_data:
+
+networks:
+  dspy_dev_network:
+    driver: bridge
